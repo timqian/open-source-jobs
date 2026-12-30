@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 
 function parseCSVLine(line) {
   const result = [];
@@ -207,31 +207,19 @@ async function generateUpdateFromDiff() {
       return;
     }
 
-    // Get current commit info
-    const commitHash = execSync('git rev-parse HEAD', {
-      encoding: 'utf8',
-      cwd: rootDir
-    }).trim();
+    // Actions checks out a new merge commit on each PR update. Tie the feed
+    // entry to the CSV edit so committing generated files keeps the same GUID.
+    const source = baseBranch
+      ? execFileSync('git', [
+          'log', '-1', '--no-merges', '--format=%H', `origin/${baseBranch}..HEAD`, '--', 'repos.csv'
+        ], { cwd: rootDir, encoding: 'utf8' }).trim()
+      : 'HEAD';
 
-    const commitMessage = execSync('git log -1 --pretty=%s', {
-      encoding: 'utf8',
-      cwd: rootDir
-    }).trim();
-
-    const commitAuthor = execSync('git log -1 --pretty=%an', {
-      encoding: 'utf8',
-      cwd: rootDir
-    }).trim();
-
-    const commitEmail = execSync('git log -1 --pretty=%ae', {
-      encoding: 'utf8',
-      cwd: rootDir
-    }).trim();
-
-    const commitTimestamp = execSync('git log -1 --pretty=%at', {
-      encoding: 'utf8',
-      cwd: rootDir
-    }).trim();
+    const [commitHash, commitMessage, commitAuthor, commitEmail, commitTimestamp] =
+      execFileSync('git', ['log', '-1', '--format=%H%x00%s%x00%an%x00%ae%x00%at', source || 'HEAD'], {
+        encoding: 'utf8',
+        cwd: rootDir
+      }).trim().split('\0');
 
     // Create new update entry
     const newUpdate = {
@@ -268,6 +256,12 @@ async function generateUpdateFromDiff() {
     // Check if this commit already exists
     const existingIndex = existingUpdates.findIndex(u => u.id === commitHash);
     if (existingIndex !== -1) {
+      // Avoid a new generated commit just to change the RSS build date.
+      if (JSON.stringify(existingUpdates[existingIndex]) === JSON.stringify(newUpdate)
+          && fs.existsSync(path.join(rootDir, 'public', 'rss.xml'))) {
+        console.log('Feed already up to date');
+        return;
+      }
       // Update existing entry
       existingUpdates[existingIndex] = newUpdate;
       console.log(`Updated existing entry for commit ${commitHash.substring(0, 7)}`);
